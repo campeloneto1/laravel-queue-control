@@ -192,9 +192,59 @@ return [
     |--------------------------------------------------------------------------
     |
     | User IDs authorized to perform destructive actions.
+    | Use allowed_users for simple setup, or permissions for granular control.
     |
     */
     'allowed_users' => env('QUEUE_CONTROL_ALLOWED_USERS')
         ? array_map('intval', explode(',', env('QUEUE_CONTROL_ALLOWED_USERS')))
         : [],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Granular Permissions
+    |--------------------------------------------------------------------------
+    |
+    | Define fine-grained permissions per action.
+    | Values can be:
+    |   - User IDs (integers): [1, 2, 3]
+    |   - Role names (strings): ['admin', 'ops'] - requires HasRoles trait
+    |   - Gate abilities: Define 'queue-control.pause' etc in AuthServiceProvider
+    |
+    | Available actions: pause, resume, cancel, clear
+    |
+    | Example:
+    |   'permissions' => [
+    |       'pause' => ['admin', 'ops'],
+    |       'resume' => ['admin', 'ops'],
+    |       'cancel' => ['admin', 'ops', 'support'],
+    |       'clear' => ['admin'],
+    |   ],
+    |
+    */
+    'permissions' => [
+        // 'pause' => [],
+        // 'resume' => [],
+        // 'cancel' => [],
+        // 'clear' => [],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Console Commands
+    |--------------------------------------------------------------------------
+    |
+    | Allow queue control actions from console commands (artisan).
+    |
+    */
+    'console_allowed' => env('QUEUE_CONTROL_CONSOLE_ALLOWED', true),
+
+    /*
+    |--------------------------------------------------------------------------
+    | User Model
+    |--------------------------------------------------------------------------
+    |
+    | The user model class for displaying who performed actions.
+    |
+    */
+    'user_model' => env('QUEUE_CONTROL_USER_MODEL', 'App\\Models\\User'),
 ];

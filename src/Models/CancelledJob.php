@@ -16,10 +16,13 @@ class CancelledJob extends Model
         'uuid',
         'job_class',
         'batch_id',
+        'campaign_id',
         'queue',
         'reason',
         'cancelled_by',
         'expires_at',
+        'is_class_cancellation',
+        'is_campaign_cancellation',
     ];
 
     protected $casts = [
@@ -64,6 +67,14 @@ class CancelledJob extends Model
     public function scopeByBatch(Builder $query, string $batchId): Builder
     {
         return $query->where('batch_id', $batchId);
+    }
+
+    /**
+     * Scope to get cancellations by campaign ID.
+     */
+    public function scopeByCampaign(Builder $query, string $campaignId): Builder
+    {
+        return $query->where('campaign_id', $campaignId);
     }
 
     /**
@@ -120,7 +131,7 @@ class CancelledJob extends Model
     /**
      * Check if this cancellation matches a job.
      */
-    public function matchesJob(?string $uuid, ?string $jobClass, ?string $batchId): bool
+    public function matchesJob(?string $uuid, ?string $jobClass, ?string $batchId, ?string $campaignId = null): bool
     {
         if (!$this->isActive()) {
             return false;
@@ -136,8 +147,13 @@ class CancelledJob extends Model
             return true;
         }
 
-        // Check class match (without specific UUID or batch)
-        if ($this->job_class && $jobClass && !$this->uuid && !$this->batch_id) {
+        // Check campaign match
+        if ($this->campaign_id && $campaignId && $this->campaign_id === $campaignId) {
+            return true;
+        }
+
+        // Check class match (without specific UUID, batch, or campaign)
+        if ($this->job_class && $jobClass && !$this->uuid && !$this->batch_id && !$this->campaign_id) {
             return $this->job_class === $jobClass;
         }
 

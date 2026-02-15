@@ -37,6 +37,12 @@ trait Cancellable
     public ?string $queueControlBatchId = null;
 
     /**
+     * The campaign ID this job belongs to (if any).
+     * Campaigns can group multiple job types semantically.
+     */
+    public ?string $queueControlCampaignId = null;
+
+    /**
      * Boot the trait when job is being dispatched.
      */
     public static function bootCancellable(): void
@@ -65,6 +71,24 @@ trait Cancellable
     }
 
     /**
+     * Set a campaign ID for this job.
+     * Campaigns can group different job types semantically.
+     *
+     * Example:
+     *   SendEmailJob::dispatch($user)->withCampaign('newsletter-42');
+     *   SendPushJob::dispatch($user)->withCampaign('newsletter-42');
+     *
+     * Then cancel all:
+     *   php artisan queue-control:cancel --campaign=newsletter-42
+     */
+    public function withCampaign(string $campaignId): self
+    {
+        $this->queueControlCampaignId = $campaignId;
+
+        return $this;
+    }
+
+    /**
      * Get the UUID for this job.
      */
     public function getQueueControlUuid(): ?string
@@ -81,6 +105,14 @@ trait Cancellable
     }
 
     /**
+     * Get the campaign ID for this job.
+     */
+    public function getQueueControlCampaignId(): ?string
+    {
+        return $this->queueControlCampaignId;
+    }
+
+    /**
      * Check if this job has been cancelled.
      * Call this within your job's handle method for long-running jobs.
      */
@@ -89,7 +121,8 @@ trait Cancellable
         return app(QueueControlService::class)->shouldCancelJob(
             $this->queueControlUuid,
             static::class,
-            $this->queueControlBatchId
+            $this->queueControlBatchId,
+            $this->queueControlCampaignId
         );
     }
 

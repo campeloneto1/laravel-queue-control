@@ -147,7 +147,7 @@ class QueueControlService
      */
     public function clearQueue(string $queue, ?string $connection = null): int
     {
-        if (!$this->isAuthorized()) {
+        if (!$this->isAuthorized('clear')) {
             throw new \RuntimeException('User is not authorized to clear queues.');
         }
 
@@ -198,7 +198,7 @@ class QueueControlService
      */
     public function cancelJob(string $uuid, ?string $reason = null): bool
     {
-        if (!$this->isAuthorized()) {
+        if (!$this->isAuthorized('cancel')) {
             throw new \RuntimeException('User is not authorized to cancel jobs.');
         }
 
@@ -220,7 +220,7 @@ class QueueControlService
      */
     public function cancelJobsByClass(string $jobClass, ?string $reason = null): int
     {
-        if (!$this->isAuthorized()) {
+        if (!$this->isAuthorized('cancel')) {
             throw new \RuntimeException('User is not authorized to cancel jobs.');
         }
 
@@ -253,7 +253,7 @@ class QueueControlService
      */
     public function cancelBatch(string $batchId, ?string $reason = null): int
     {
-        if (!$this->isAuthorized()) {
+        if (!$this->isAuthorized('cancel')) {
             throw new \RuntimeException('User is not authorized to cancel batches.');
         }
 
@@ -289,6 +289,49 @@ class QueueControlService
     }
 
     /**
+     * Cancel all jobs in a campaign.
+     * Campaigns can group multiple job types semantically.
+     */
+    public function cancelCampaign(string $campaignId, ?string $reason = null): bool
+    {
+        if (!$this->isAuthorized('cancel')) {
+            throw new \RuntimeException('User is not authorized to cancel campaigns.');
+        }
+
+        // Mark campaign as cancelled in cache
+        $key = $this->getCancellationKey('campaign:' . $campaignId);
+        Cache::put($key, [
+            'cancelled_at' => now()->toIso8601String(),
+            'reason' => $reason,
+            'cancelled_by' => Auth::id(),
+        ], now()->addHours(config('queue-control.cancellation.retention_hours', 24)));
+
+        // Store in database for persistence
+        CancelledJob::create([
+            'campaign_id' => $campaignId,
+            'reason' => $reason,
+            'cancelled_by' => Auth::id(),
+            'cancelled_at' => now(),
+            'is_campaign_cancellation' => true,
+        ]);
+
+        $this->logAction('campaign_cancelled', [
+            'campaign_id' => $campaignId,
+            'reason' => $reason,
+        ]);
+
+        return true;
+    }
+
+    /**
+     * Check if a campaign is cancelled.
+     */
+    public function isCampaignCancelled(string $campaignId): bool
+    {
+        return Cache::has($this->getCancellationKey('campaign:' . $campaignId));
+    }
+
+    /**
      * Mark a job as cancelled in cache.
      */
     protected function markJobAsCancelled(string $uuid): void
@@ -300,10 +343,10 @@ class QueueControlService
     /**
      * Check if a job should be cancelled.
      */
-    public function shouldCancelJob(string $uuid, ?string $jobClass = null, ?string $batchId = null): bool
+    public function shouldCancelJob(?string $uuid, ?string $jobClass = null, ?string $batchId = null, ?string $campaignId = null): bool
     {
         // Check by UUID
-        if (Cache::has($this->getCancellationKey('job:' . $uuid))) {
+        if ($uuid && Cache::has($this->getCancellationKey('job:' . $uuid))) {
             return true;
         }
 
@@ -314,6 +357,11 @@ class QueueControlService
 
         // Check by batch
         if ($batchId && Cache::has($this->getCancellationKey('batch:' . $batchId))) {
+            return true;
+        }
+
+        // Check by campaign
+        if ($campaignId && Cache::has($this->getCancellationKey('campaign:' . $campaignId))) {
             return true;
         }
 
@@ -334,7 +382,7 @@ class QueueControlService
      */
     public function pauseQueue(string $queue): bool
     {
-        if (!$this->isAuthorized()) {
+        if (!$this->isAuthorized('pause')) {
             throw new \RuntimeException('User is not authorized to pause queues.');
         }
 
@@ -354,7 +402,7 @@ class QueueControlService
      */
     public function resumeQueue(string $queue): bool
     {
-        if (!$this->isAuthorized()) {
+        if (!$this->isAuthorized('resume')) {
             throw new \RuntimeException('User is not authorized to resume queues.');
         }
 
@@ -497,7 +545,8 @@ class QueueControlService
         $payload = $job->payload();
         $uuid = $payload['uuid'] ?? null;
         $jobClass = $payload['displayName'] ?? null;
-        $batchId = $payload['batchId'] ?? null;
+        $batchId = $payload['data']['command']->queueControlBatchId ?? $payload['batchId'] ?? null;
+        $campaignId = $payload['data']['command']->queueControlCampaignId ?? $payload['campaignId'] ?? null;
 
         // Check if queue is paused
         if ($this->isQueuePaused($job->getQueue())) {
@@ -507,7 +556,7 @@ class QueueControlService
         }
 
         // Check if job should be cancelled
-        if ($uuid && $this->shouldCancelJob($uuid, $jobClass, $batchId)) {
+        if ($this->shouldCancelJob($uuid, $jobClass, $batchId, $campaignId)) {
             // Delete the job without processing
             $job->delete();
 
@@ -516,6 +565,8 @@ class QueueControlService
                 'uuid' => $uuid,
                 'job_class' => $jobClass,
                 'queue' => $job->getQueue(),
+                'batch_id' => $batchId,
+                'campaign_id' => $campaignId,
             ]);
         }
     }
@@ -567,18 +618,78 @@ class QueueControlService
     // =========================================================================
 
     /**
-     * Check if current user is authorized.
+     * Check if current user is authorized for a specific action.
+     *
+     * Supports granular permissions:
+     *   'permissions' => [
+     *       'pause' => ['admin', 'ops'],
+     *       'cancel' => ['admin', 'ops'],
+     *       'clear' => ['admin'],
+     *   ]
      */
-    protected function isAuthorized(): bool
+    protected function isAuthorized(?string $action = null): bool
     {
+        $user = Auth::user();
+
+        // Check if running from console (artisan commands)
+        if (app()->runningInConsole() && !$user) {
+            // Allow console commands by default, or check config
+            return config('queue-control.console_allowed', true);
+        }
+
+        if (!$user) {
+            return false;
+        }
+
+        // Check granular permissions first
+        $permissions = config('queue-control.permissions', []);
+
+        if (!empty($permissions) && $action) {
+            $allowedRoles = $permissions[$action] ?? [];
+
+            if (!empty($allowedRoles)) {
+                // Check if user has any of the allowed roles
+                // Supports both role-based and user ID-based permissions
+                foreach ($allowedRoles as $role) {
+                    // If it's an integer, compare with user ID
+                    if (is_numeric($role) && (int) $role === $user->id) {
+                        return true;
+                    }
+
+                    // If it's a string, check for role (requires HasRoles trait or similar)
+                    if (is_string($role)) {
+                        // Check Gate
+                        if (\Illuminate\Support\Facades\Gate::has('queue-control.' . $action)) {
+                            if (\Illuminate\Support\Facades\Gate::allows('queue-control.' . $action)) {
+                                return true;
+                            }
+                        }
+
+                        // Check if user has role method (Spatie permissions, etc.)
+                        if (method_exists($user, 'hasRole') && $user->hasRole($role)) {
+                            return true;
+                        }
+
+                        // Check if role matches a user attribute
+                        if (isset($user->role) && $user->role === $role) {
+                            return true;
+                        }
+                    }
+                }
+
+                return false;
+            }
+        }
+
+        // Fallback to allowed_users list
         $allowedUsers = config('queue-control.allowed_users', []);
 
         if (empty($allowedUsers)) {
             // If no users specified, allow all authenticated users
-            return Auth::check();
+            return true;
         }
 
-        return in_array(Auth::id(), $allowedUsers);
+        return in_array($user->id, $allowedUsers);
     }
 
     /**

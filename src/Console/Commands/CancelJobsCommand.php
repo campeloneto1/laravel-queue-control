@@ -11,6 +11,7 @@ class CancelJobsCommand extends Command
                             {--uuid= : Cancel a specific job by UUID}
                             {--job= : Cancel all jobs of a specific class}
                             {--batch= : Cancel all jobs in a batch}
+                            {--campaign= : Cancel all jobs in a campaign}
                             {--queue= : Filter by queue when cancelling by job class}
                             {--reason= : Reason for cancellation}
                             {--force : Skip confirmation}';
@@ -27,17 +28,23 @@ class CancelJobsCommand extends Command
         $uuid = $this->option('uuid');
         $jobClass = $this->option('job');
         $batchId = $this->option('batch');
+        $campaignId = $this->option('campaign');
         $queue = $this->option('queue');
         $reason = $this->option('reason');
 
-        if (!$uuid && !$jobClass && !$batchId) {
-            $this->error('You must specify --uuid, --job, or --batch to cancel.');
+        if (!$uuid && !$jobClass && !$batchId && !$campaignId) {
+            $this->error('You must specify --uuid, --job, --batch, or --campaign to cancel.');
             return self::FAILURE;
         }
 
         // Cancel by UUID
         if ($uuid) {
             return $this->cancelByUuid($service, $uuid, $reason);
+        }
+
+        // Cancel by campaign
+        if ($campaignId) {
+            return $this->cancelByCampaign($service, $campaignId, $reason);
         }
 
         // Cancel by batch
@@ -66,6 +73,23 @@ class CancelJobsCommand extends Command
             $this->error('Failed to cancel job.');
             return self::FAILURE;
         }
+    }
+
+    protected function cancelByCampaign(QueueControlService $service, string $campaignId, ?string $reason): int
+    {
+        $this->warn("Campaign: {$campaignId}");
+
+        if (!$this->option('force') && !$this->confirm('Cancel all pending jobs in this campaign?')) {
+            $this->info('Operation cancelled.');
+            return self::SUCCESS;
+        }
+
+        $service->cancelCampaign($campaignId, $reason);
+
+        $this->info("Registered cancellation for campaign '{$campaignId}'.");
+        $this->info("Pending jobs will be cancelled when workers attempt to process them.");
+
+        return self::SUCCESS;
     }
 
     protected function cancelByBatch(QueueControlService $service, string $batchId, ?string $reason): int
